@@ -1,3 +1,5 @@
+![Sailwind Drop Safety icon](https://raw.githubusercontent.com/Skeptic043/Sailwind-Drop-Safety/main/icon.png)
+
 # Sailwind Drop Safety
 
 Stop dropping things by accident. Your pick up/interact button no longer lets go of what you're holding.
