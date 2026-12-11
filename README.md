@@ -4,6 +4,8 @@
 
 Stop dropping things by accident. Your pick up/interact button no longer lets go of what you're holding.
 
+![Drop Safety in action](https://raw.githubusercontent.com/Skeptic043/Sailwind-Drop-Safety/main/drop-safety-showcase.gif)
+
 ## Install
 
 ### Mod managers
