@@ -42,9 +42,9 @@ namespace DropSafety.Tests
                     var pointer = new GoPointer { HeldItem = item };
                     power(pointer) = 2f;
                     string scenario = $"inventoryOnly={inventoryOnly}, sold={item.sold}, wall={item.wallAttachment}, inRange={(flags & 4) != 0}, obstructed={item.forceDisableRedOutline}";
-                    check("held gate blocks power accumulation: " + scenario, !GoPointerPatch.PickUpHeld(pointer));
+                    check("held gate blocks power accumulation: " + scenario, !GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, pointer));
                     check("held gate itself leaves power untouched: " + scenario, power(pointer) == 2f);
-                    bool released = GoPointerPatch.PickUpReleased(pointer);
+                    bool released = GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, pointer);
                     check("release allows only valid native mount: " + scenario, released == (flags == 7));
                     check("blocked/mount release clears accumulated power: " + scenario, power(pointer) == 0f);
                 }
@@ -59,22 +59,22 @@ namespace DropSafety.Tests
                 Plugin.RequireModifier.Value = true;
                 UnityEngine.Input.ModifierHeld = false;
                 power(wallPointer) = 3f;
-                check("modifier not held still allows deliberate wall mount", GoPointerPatch.PickUpReleased(wallPointer));
+                check("modifier not held still allows deliberate wall mount", GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, wallPointer));
                 check("mount with missing modifier clears power", power(wallPointer) == 0f);
-                check("modifier not held never allows wall autoThrow", !GoPointerPatch.PickUpHeld(wallPointer));
+                check("modifier not held never allows wall autoThrow", !GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, wallPointer));
 
                 UnityEngine.Input.ModifierHeld = true;
                 power(wallPointer) = 3f;
-                check("explicit modifier release remains allowed", GoPointerPatch.PickUpReleased(wallPointer));
+                check("explicit modifier release remains allowed", GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, wallPointer));
                 check("explicit modifier release preserves native power", power(wallPointer) == 3f);
-                check("explicit modifier allows held gate", GoPointerPatch.PickUpHeld(wallPointer));
+                check("explicit modifier allows held gate", GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, wallPointer));
 
                 Plugin.RequireModifier.Value = false;
                 Plugin.DisableDrop.Value = false;
                 power(wallPointer) = 4f;
-                check("disabled protection permits wall release", GoPointerPatch.PickUpReleased(wallPointer));
+                check("disabled protection permits wall release", GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, wallPointer));
                 check("disabled protection preserves native power", power(wallPointer) == 4f);
-                check("disabled protection permits held gate", GoPointerPatch.PickUpHeld(wallPointer));
+                check("disabled protection permits held gate", GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, wallPointer));
                 Plugin.DisableDrop.Value = true;
             }
 
@@ -83,24 +83,108 @@ namespace DropSafety.Tests
             wallRange(bigItem) = true;
             var bigPointer = new GoPointer { HeldItem = bigItem };
             power(bigPointer) = 5f;
-            check("excluded large item retains held input", GoPointerPatch.PickUpHeld(bigPointer));
-            check("excluded large item retains release input", GoPointerPatch.PickUpReleased(bigPointer));
+            check("excluded large item retains held input", GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, bigPointer));
+            check("excluded large item retains release input", GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, bigPointer));
             check("excluded large item retains native throw power even near wall", power(bigPointer) == 5f);
 
             GameInput.PickUpReleased = false;
             power(wallPointer) = 6f;
-            check("no PickUp release never triggers a mount", !GoPointerPatch.PickUpReleased(wallPointer));
+            check("no PickUp release never triggers a mount", !GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, wallPointer));
             check("no PickUp release does not reset power", power(wallPointer) == 6f);
             GameInput.PickUpHeld = false;
-            check("no held PickUp never allows held gate", !GoPointerPatch.PickUpHeld(wallPointer));
+            check("no held PickUp never allows held gate", !GoPointerPatch.PickUpHeld(GameInput.PickUpHeld, wallPointer));
             GameInput.PickUpReleased = true;
             Plugin.InventoryItemsOnly.Value = false;
-            check("null pointer safely blocks protected release", !GoPointerPatch.PickUpReleased(null));
+            check("null pointer safely blocks protected release", !GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, null));
             var empty = new GoPointer();
             power(empty) = 1f;
-            check("empty pointer safely blocks protected release", !GoPointerPatch.PickUpReleased(empty) && power(empty) == 0f);
+            check("empty pointer safely blocks protected release", !GoPointerPatch.PickUpReleased(GameInput.PickUpReleased, empty) && power(empty) == 0f);
 
             Transpiler(check);
+            LaterKeyRewrite(check);
+        }
+
+        /// <summary>
+        /// Another mod (Deft Hands 2.0) later retargets every GameInput.GetKey/GetKeyUp call in LateUpdate to its own
+        /// readers, which can report the pick-up key as not pressed. Drop Safety's rule must apply on top of whatever
+        /// those readers return, so runs the transpiled sites with such a rewrite applied after ours.
+        /// </summary>
+        private static void LaterKeyRewrite(Action<string, bool> check)
+        {
+            Plugin.DisableDrop.Value = true;
+            Plugin.RequireModifier.Value = true;
+            Plugin.InventoryItemsOnly.Value = false;
+            Plugin.HasModifierKey = true;
+            var pointer = new GoPointer { HeldItem = new ShipItem { sold = true } };
+
+            Func<GoPointer, bool> release = CompileSite(isRelease: true);
+            Func<GoPointer, bool> held = CompileSite(isRelease: false);
+
+            foreach (bool ignored in new[] { false, true })
+            foreach (bool modifier in new[] { false, true })
+            {
+                OtherModKeys.IgnorePickUp = ignored;
+                UnityEngine.Input.ModifierHeld = modifier;
+                GameInput.PickUpReleased = true;
+                GameInput.PickUpHeld = true;
+                bool expected = !ignored && modifier;
+                string scenario = $"other mod ignores PickUp={ignored}, modifier held={modifier}";
+                check("release after a later key rewrite follows both mods: " + scenario, release(pointer) == expected);
+                check("held after a later key rewrite follows both mods: " + scenario, held(pointer) == expected);
+            }
+            OtherModKeys.IgnorePickUp = false;
+            Plugin.RequireModifier.Value = false;
+            UnityEngine.Input.ModifierHeld = false;
+        }
+
+        /// <summary>
+        /// Transpiles a method that reads both PickUp sites and returns one of them, applies the other mod's rewrite
+        /// and compiles the result.
+        /// </summary>
+        private static Func<GoPointer, bool> CompileSite(bool isRelease)
+        {
+            MethodInfo getKey = typeof(GameInput).GetMethod(nameof(GameInput.GetKey));
+            MethodInfo getKeyUp = typeof(GameInput).GetMethod(nameof(GameInput.GetKeyUp));
+            MethodInfo discarded = isRelease ? getKey : getKeyUp;
+            MethodInfo returned = isRelease ? getKeyUp : getKey;
+            var code = new List<CodeInstruction>
+            {
+                new CodeInstruction(OpCodes.Ldc_I4_8), new CodeInstruction(OpCodes.Call, discarded),
+                new CodeInstruction(OpCodes.Pop),
+                new CodeInstruction(OpCodes.Ldc_I4_8), new CodeInstruction(OpCodes.Call, returned),
+                new CodeInstruction(OpCodes.Ret),
+            };
+            var transpiler = typeof(GoPointerPatch).GetMethod("Transpiler", BindingFlags.NonPublic | BindingFlags.Static);
+            var patched = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, new object[] { code })).ToList();
+
+            foreach (CodeInstruction instruction in patched)
+            {
+                if (Equals(instruction.operand, getKey))
+                    instruction.operand = typeof(OtherModKeys).GetMethod(nameof(OtherModKeys.ReadKey));
+                else if (Equals(instruction.operand, getKeyUp))
+                    instruction.operand = typeof(OtherModKeys).GetMethod(nameof(OtherModKeys.ReadKeyUp));
+            }
+
+            var method = new DynamicMethod("site", typeof(bool), new[] { typeof(GoPointer) },
+                typeof(HookHarness).Module, skipVisibility: true);
+            ILGenerator il = method.GetILGenerator();
+            foreach (CodeInstruction instruction in patched)
+            {
+                if (instruction.operand is MethodInfo call)
+                    il.Emit(instruction.opcode, call);
+                else
+                    il.Emit(instruction.opcode);
+            }
+            return (Func<GoPointer, bool>)method.CreateDelegate(typeof(Func<GoPointer, bool>));
+        }
+
+        /// <summary>The shape of Deft Hands 2.0's key readers, written for this test.</summary>
+        internal static class OtherModKeys
+        {
+            internal static bool IgnorePickUp;
+            public static bool ReadKey(InputName input) => GameInput.GetKey(input) && !Ignored(input);
+            public static bool ReadKeyUp(InputName input) => GameInput.GetKeyUp(input) && !Ignored(input);
+            private static bool Ignored(InputName input) => IgnorePickUp && input == InputName.PickUp;
         }
 
         private static void SetPatchField(string name, object value) =>
@@ -135,21 +219,26 @@ namespace DropSafety.Tests
             var transpiler = typeof(GoPointerPatch).GetMethod("Transpiler", BindingFlags.NonPublic | BindingFlags.Static);
             var patched = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, new object[] { converted })).ToList();
             check("installed IL production transpiler activates", GoPointerPatch.Active);
-            check("installed IL transformed instruction count is unchanged", patched.Count == snapshot.Length);
-            if (patched.Count != snapshot.Length) return;
-            var rewritten = new HashSet<int> { releaseIndex, releaseIndex + 1, heldIndex, heldIndex + 1 };
-            check("every non-PickUp instruction and operand is unchanged, including all Throw calls and branches",
-                Enumerable.Range(0, snapshot.Length).Where(i => !rewritten.Contains(i)).All(i =>
-                    patched[i].opcode == snapshot[i].opcode && Equals(patched[i].operand, snapshot[i].operand)));
-            check("all installed IL branch labels and exception boundaries are preserved",
-                Enumerable.Range(0, snapshot.Length).All(i => patched[i].labels.SequenceEqual(snapshot[i].labels)
-                    && patched[i].blocks.SequenceEqual(snapshot[i].blocks)));
-            check("installed IL held site loads pointer then calls PickUpHeld",
-                patched[heldIndex].opcode == OpCodes.Ldarg_0 && patched[heldIndex + 1].opcode == OpCodes.Call
-                && patched[heldIndex + 1].operand is MethodInfo held && held.Name == "PickUpHeld");
-            check("installed IL release site loads pointer then calls PickUpReleased",
-                patched[releaseIndex].opcode == OpCodes.Ldarg_0 && patched[releaseIndex + 1].opcode == OpCodes.Call
-                && patched[releaseIndex + 1].operand is MethodInfo released && released.Name == "PickUpReleased");
+            check("installed IL gains exactly the two filter calls", patched.Count == snapshot.Length + 4);
+            if (patched.Count != snapshot.Length + 4) return;
+            // Filters go in after the held site (lower index) and after the release site.
+            int heldFilter = heldIndex + 2;
+            int releaseFilter = releaseIndex + 2 + 2;
+            var inserted = new HashSet<int> { heldFilter, heldFilter + 1, releaseFilter, releaseFilter + 1 };
+            var kept = Enumerable.Range(0, patched.Count).Where(i => !inserted.Contains(i)).ToList();
+            check("every original instruction, operand, label and exception boundary is kept in order",
+                Enumerable.Range(0, snapshot.Length).All(i => patched[kept[i]].opcode == snapshot[i].opcode
+                    && Equals(patched[kept[i]].operand, snapshot[i].operand)
+                    && patched[kept[i]].labels.SequenceEqual(snapshot[i].labels)
+                    && patched[kept[i]].blocks.SequenceEqual(snapshot[i].blocks)));
+            check("installed IL held check is followed by the PickUpHeld filter",
+                patched[heldFilter].opcode == OpCodes.Ldarg_0 && patched[heldFilter + 1].opcode == OpCodes.Call
+                && patched[heldFilter + 1].operand is MethodInfo held && held.Name == "PickUpHeld");
+            check("installed IL release check is followed by the PickUpReleased filter",
+                patched[releaseFilter].opcode == OpCodes.Ldarg_0 && patched[releaseFilter + 1].opcode == OpCodes.Call
+                && patched[releaseFilter + 1].operand is MethodInfo released && released.Name == "PickUpReleased");
+            check("inserted filters carry no labels or exception boundaries",
+                inserted.All(i => patched[i].labels.Count == 0 && patched[i].blocks.Count == 0));
         }
 
         private static void Transpiler(Action<string, bool> check)
@@ -167,15 +256,17 @@ namespace DropSafety.Tests
             code[2].labels.Add(label);
             var transpiler = typeof(GoPointerPatch).GetMethod("Transpiler", BindingFlags.NonPublic | BindingFlags.Static);
             var patched = ((IEnumerable<CodeInstruction>)transpiler.Invoke(null, new object[] { code })).ToList();
-            check("production transpiler preserves instruction count", patched.Count == 8);
-            check("production transpiler passes this into held hook", patched[2].opcode == OpCodes.Ldarg_0
-                && patched[3].operand is MethodInfo held && held.Name == "PickUpHeld" && held.GetParameters().Length == 1);
-            check("production transpiler passes this into release hook", patched[6].opcode == OpCodes.Ldarg_0
-                && patched[7].operand is MethodInfo released && released.Name == "PickUpReleased" && released.GetParameters().Length == 1);
+            check("production transpiler adds two instructions per site", patched.Count == 12);
+            check("production transpiler keeps the PickUp held check and filters it",
+                Equals(patched[3].operand, getKey) && patched[4].opcode == OpCodes.Ldarg_0
+                && patched[5].operand is MethodInfo held && held.Name == "PickUpHeld" && held.GetParameters().Length == 2);
+            check("production transpiler keeps the PickUp release check and filters it",
+                Equals(patched[9].operand, getKeyUp) && patched[10].opcode == OpCodes.Ldarg_0
+                && patched[11].operand is MethodInfo released && released.Name == "PickUpReleased" && released.GetParameters().Length == 2);
             check("production transpiler preserves entry label", patched[2].labels.Contains(label));
             check("production transpiler leaves Throw held/release calls untouched",
                 (sbyte)patched[0].operand == 10 && Equals(patched[1].operand, getKey)
-                && (sbyte)patched[4].operand == 10 && Equals(patched[5].operand, getKeyUp));
+                && (sbyte)patched[6].operand == 10 && Equals(patched[7].operand, getKeyUp));
         }
     }
 }

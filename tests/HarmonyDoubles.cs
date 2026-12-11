@@ -34,7 +34,13 @@ namespace HarmonyLib
 
     internal sealed class HarmonyMethod
     {
+        internal int priority = -1;
         internal HarmonyMethod(Type type, string name) { }
+    }
+
+    internal static class Priority
+    {
+        internal const int First = 800;
     }
 
     internal sealed class Harmony

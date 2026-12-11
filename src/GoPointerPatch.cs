@@ -11,7 +11,9 @@ namespace DropSafety
     /// Gates the two PickUp-key checks in GoPointer.LateUpdate:
     ///   GameInput.GetKeyUp(PickUp)  (the drop on release)
     ///   GameInput.GetKey(PickUp)    (autoThrow power while held)
-    /// The Throw key checks are left untouched.
+    /// The Throw key checks are left untouched. Each check stays in place and its result passes through a
+    /// filter, so a mod that later reroutes those calls (such as Deft Hands 2.0) keeps its say and Drop Safety
+    /// decides on top of it. The transpiler runs first so it always sees the game's own calls.
     /// </summary>
     internal static class GoPointerPatch
     {
@@ -47,7 +49,10 @@ namespace DropSafety
             }
             inRangeOfWallRef = AccessTools.FieldRefAccess<ShipItem, bool>(wallRangeField);
 
-            harmony.Patch(original, transpiler: new HarmonyMethod(typeof(GoPointerPatch), nameof(Transpiler)));
+            harmony.Patch(original, transpiler: new HarmonyMethod(typeof(GoPointerPatch), nameof(Transpiler))
+            {
+                priority = Priority.First,
+            });
             return Active;
         }
 
@@ -71,7 +76,7 @@ namespace DropSafety
             MethodInfo releasedHook = AccessTools.Method(typeof(GoPointerPatch), nameof(PickUpReleased));
             MethodInfo heldHook = AccessTools.Method(typeof(GoPointerPatch), nameof(PickUpHeld));
 
-            // Both replacements preserve the original instruction count and stack shape.
+            // Insert after each call, highest index first so the lower index stays valid.
             var sites = new[]
             {
                 new { Index = keyUpIndex, IsRelease = true },
@@ -80,27 +85,23 @@ namespace DropSafety
 
             foreach (var site in sites)
             {
-                CodeInstruction load = code[site.Index];
-                CodeInstruction call = code[site.Index + 1];
-
-                // Was: ldc.i4.8; call GetKey[Up](InputName)   stack: -> bool
-                // Now: ldarg.0;  call PickUpReleased/Held(GoPointer)  stack: -> bool
-                var loadThis = new CodeInstruction(OpCodes.Ldarg_0);
-                TakeLabelsAndBlocks(loadThis, load);
-                var hook = new CodeInstruction(OpCodes.Call, site.IsRelease ? releasedHook : heldHook);
-                TakeLabelsAndBlocks(hook, call);
-                code[site.Index] = loadThis;
-                code[site.Index + 1] = hook;
+                // Was: ldc.i4.8; call GetKey[Up](InputName)                                   stack: -> bool
+                // Now: ldc.i4.8; call GetKey[Up](InputName); ldarg.0; call PickUpReleased/Held  stack: -> bool
+                code.InsertRange(site.Index + 2, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Call, site.IsRelease ? releasedHook : heldHook),
+                });
             }
 
             Active = true;
             return code;
         }
 
-        /// <summary>Replaces GameInput.GetKeyUp(InputName.PickUp) inside LateUpdate.</summary>
-        public static bool PickUpReleased(GoPointer pointer)
+        /// <summary>Filters the result of the PickUp release check inside LateUpdate.</summary>
+        public static bool PickUpReleased(bool released, GoPointer pointer)
         {
-            if (!GameInput.GetKeyUp(InputName.PickUp))
+            if (!released)
                 return false;
             if (ClickDropAllowedNow(pointer))
                 return true;
@@ -113,10 +114,10 @@ namespace DropSafety
             return CanMountHeldItem(pointer);
         }
 
-        /// <summary>Replaces GameInput.GetKey(InputName.PickUp) inside LateUpdate.</summary>
-        public static bool PickUpHeld(GoPointer pointer)
+        /// <summary>Filters the result of the PickUp held check inside LateUpdate.</summary>
+        public static bool PickUpHeld(bool held, GoPointer pointer)
         {
-            return GameInput.GetKey(InputName.PickUp) && ClickDropAllowedNow(pointer);
+            return held && ClickDropAllowedNow(pointer);
         }
 
         private static bool ClickDropAllowedNow(GoPointer pointer)
@@ -156,14 +157,6 @@ namespace DropSafety
             // Match ShipItem.OnDrop's wall-attachment condition using its cached wall probe.
             return shipItem != null && shipItem.sold && shipItem.wallAttachment
                 && inRangeOfWallRef(shipItem) && !shipItem.forceDisableRedOutline;
-        }
-
-        private static void TakeLabelsAndBlocks(CodeInstruction target, CodeInstruction source)
-        {
-            target.labels.AddRange(source.labels);
-            source.labels.Clear();
-            target.blocks.AddRange(source.blocks);
-            source.blocks.Clear();
         }
 
         private static IlOp ToIlOp(CodeInstruction ci)

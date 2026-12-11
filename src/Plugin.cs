@@ -13,7 +13,7 @@ namespace DropSafety
     {
         public const string Guid = "com.skeptic043.sailwind.dropsafety";
         public const string PluginName = "Drop Safety";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         private const string Section = "Drop Safety";
 

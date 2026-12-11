@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+- Fixed an issue preventing Drop Safety from working with [Deft Hands 2.0](https://github.com/KeeviDev/SailwindDeftHands/)
+
 ## 1.1.0
 
 ### Added

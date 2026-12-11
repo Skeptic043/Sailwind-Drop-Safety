@@ -28,7 +28,7 @@ Use the paths for your own installation or mod profile. The output is `src/bin/R
 dotnet run --project tests -c Release -p:SailwindManaged='C:\Games\Sailwind\Sailwind_Data\Managed' -p:BepInExCore='C:\Games\Sailwind\BepInEx\core'
 ```
 
-The checks cover the drop rule and the `ModifierKey` parser, confirm the patch still finds exactly what it expects in your installed `Assembly-CSharp.dll`, and check the built plugin's identity, config bindings and references. Any failure makes the command fail.
+The checks cover the drop rule and the `ModifierKey` parser, confirm the patch still finds exactly what it expects in your installed `Assembly-CSharp.dll` and still applies when another mod later reroutes the same key checks, and check the built plugin's identity, config bindings and references. Any failure makes the command fail.
 
 ## Package
 

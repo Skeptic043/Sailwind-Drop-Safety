@@ -325,7 +325,7 @@ namespace DropSafety.Tests
 
                 var refs = module.AssemblyReferences.Select(r => r.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
                 Console.WriteLine("  references: " + string.Join(", ", refs));
-                foreach (string needed in new[] { "Assembly-CSharp", "Oculus.VR", "BepInEx", "0Harmony" })
+                foreach (string needed in new[] { "Assembly-CSharp", "BepInEx", "0Harmony" })
                     Check($"references {needed} (external, not embedded)", refs.Contains(needed));
 
                 string outDir = Path.GetDirectoryName(pluginPath);
@@ -336,37 +336,48 @@ namespace DropSafety.Tests
                 Check("build output holds no copied game or BepInEx DLLs" + (leaked.Length == 0 ? "" : ": " + string.Join(", ", leaked)),
                     leaked.Length == 0);
 
-                // Hook signatures decide stack balance of the rewrite:
-                //   ldc.i4.8; call GetKeyUp(InputName)  -> ldarg.0; call PickUpReleased(GoPointer)   (net +1 bool)
-                //   ldc.i4.8; call GetKey(InputName)    -> ldarg.0; call PickUpHeld(GoPointer)       (net +1 bool)
+                // Hook signatures decide stack balance of the inserted filters:
+                //   call GetKeyUp(InputName); ldarg.0; call PickUpReleased(bool, GoPointer)   (bool -> bool)
+                //   call GetKey(InputName);   ldarg.0; call PickUpHeld(bool, GoPointer)       (bool -> bool)
                 TypeDefinition patch = module.GetType("DropSafety.GoPointerPatch");
                 Check("DropSafety.GoPointerPatch exists", patch != null);
                 if (patch != null)
                 {
                     MethodDefinition released = patch.Methods.SingleOrDefault(m => m.Name == "PickUpReleased");
                     MethodDefinition held = patch.Methods.SingleOrDefault(m => m.Name == "PickUpHeld");
-                    Check("PickUpReleased is static bool (GoPointer)",
+                    Check("PickUpReleased is static bool (bool, GoPointer)",
                         released != null && released.IsStatic && released.IsPublic
-                        && released.ReturnType.FullName == "System.Boolean"
-                        && released.Parameters.Count == 1 && released.Parameters[0].ParameterType.FullName == "GoPointer");
-                    Check("PickUpHeld is static bool (GoPointer)",
+                        && released.ReturnType.FullName == "System.Boolean" && released.Parameters.Count == 2
+                        && released.Parameters[0].ParameterType.FullName == "System.Boolean"
+                        && released.Parameters[1].ParameterType.FullName == "GoPointer");
+                    Check("PickUpHeld is static bool (bool, GoPointer)",
                         held != null && held.IsStatic && held.IsPublic
-                        && held.ReturnType.FullName == "System.Boolean"
-                        && held.Parameters.Count == 1 && held.Parameters[0].ParameterType.FullName == "GoPointer");
+                        && held.ReturnType.FullName == "System.Boolean" && held.Parameters.Count == 2
+                        && held.Parameters[0].ParameterType.FullName == "System.Boolean"
+                        && held.Parameters[1].ParameterType.FullName == "GoPointer");
 
-                    // The hooks must read only the PickUp input (8), never Throw (10).
+                    // The hooks filter the result they are given. Reading GameInput themselves would bypass
+                    // a mod that reroutes the original check.
                     foreach (MethodDefinition hook in new[] { released, held }.Where(m => m != null))
                     {
-                        var hookOps = ToIlOps(hook.Body);
-                        int pickUps = CountCalls(hookOps, 8, IlPatternMatcher.GetKeyUpTarget) + CountCalls(hookOps, 8, IlPatternMatcher.GetKeyTarget);
-                        int throws = CountCalls(hookOps, 10, IlPatternMatcher.GetKeyUpTarget) + CountCalls(hookOps, 10, IlPatternMatcher.GetKeyTarget);
-                        Check($"{hook.Name} reads PickUp once and never Throw", pickUps == 1 && throws == 0);
+                        bool readsInput = hook.Body.Instructions.Any(i => i.Operand is MethodReference m
+                            && m.DeclaringType.FullName == "GameInput");
+                        Check($"{hook.Name} never reads GameInput itself", !readsInput);
                         var gateCalls = hook.Body.Instructions.Where(i => i.Operand is MethodReference m
                             && m.DeclaringType.FullName == patch.FullName && m.Name == "ClickDropAllowedNow").ToList();
                         Check($"{hook.Name} passes its pointer to the shared filter gate",
-                            gateCalls.Count == 1 && gateCalls[0].Previous?.OpCode.Code == Code.Ldarg_0
+                            gateCalls.Count == 1 && gateCalls[0].Previous?.OpCode.Code == Code.Ldarg_1
                             && ((MethodReference)gateCalls[0].Operand).Parameters.Count == 1);
                     }
+
+                    // Running first is what lets the transpiler see the game's own calls when another mod
+                    // (Deft Hands 2.0) registered a rewrite of them earlier.
+                    MethodDefinition apply = patch.Methods.SingleOrDefault(m => m.Name == "Apply");
+                    Check("transpiler is registered with Priority.First",
+                        apply != null && apply.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld
+                            && i.Operand is FieldReference f && f.DeclaringType.FullName == "HarmonyLib.HarmonyMethod"
+                            && f.Name == "priority" && i.Previous?.OpCode.Code == Code.Ldc_I4
+                            && (int)i.Previous.Operand == 800));
 
                     MethodDefinition filter = patch.Methods.SingleOrDefault(m => m.Name == "HeldItemMatchesInventoryProtection");
                     var filterCalls = filter?.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToList()

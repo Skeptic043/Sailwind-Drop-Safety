@@ -71,7 +71,7 @@ namespace DropSafety
 
         /// <summary>
         /// Start indices of every "push 8; call target" pair. The call itself must not be a
-        /// jump target, because the replacement moves only the first instruction's labels.
+        /// jump target, so no branch can reach it without the PickUp constant.
         /// </summary>
         public static List<int> FindPickUpCalls(IList<IlOp> ops, string callTarget)
         {
